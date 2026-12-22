@@ -1,5 +1,8 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
+import { Entry, AccountForm } from "./Entry";
+import { Finish, styleOf, extraFor, FinishLabel } from "./Finish";
+import catalog from "./catalog.json";
 import dynamic from "next/dynamic";
 import {
   ArrowDown,
@@ -24,7 +27,7 @@ const Viewer = dynamic(() => import("./Viewer"), {
   loading: () => <p>Loading 3D studio…</p>,
 });
 const money = (n: number) => "₹" + n.toLocaleString("en-IN");
-const extras = ["Wing", "Top box", "Roof rack", "Top box"];
+
 const paints = [
   "#bbc0c8",
   "#ff6505",
@@ -74,6 +77,11 @@ type Order = Saved & {
   amount: number;
 };
 type State = {
+  hosted?: boolean;
+  connected?: boolean;
+  registered?: boolean;
+  signIn?: string;
+  signOut?: string;
   cities: string[];
   vehicles: Vehicle[];
   favorites: number[];
@@ -96,7 +104,7 @@ const initial = (v: Vehicle): Build => ({
   satin: false,
   extra: false,
 });
-async function api(path: string, body?: unknown) {
+async function api<T = unknown>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(
     "/api/" + path,
     body === undefined
@@ -108,25 +116,47 @@ async function api(path: string, body?: unknown) {
         },
   );
   if (!r.ok) {
-    const d = await r.json().catch(() => ({}));
+    const d = (await r.json().catch(() => ({}))) as { detail?: unknown };
     throw Error(
       typeof d.detail === "string"
         ? d.detail
         : "Check your entries and server connection.",
     );
   }
-  return r.json();
+  return r.json() as Promise<T>;
 }
 function Photo({ id }: { id: number }) {
   return (
-    <div
-      className={"photo v" + id}
-      role="img"
-      aria-label={
-        ["Silver coupe", "Orange sport bike", "Olive SUV", "Red roadster"][id]
-      }
+    <Finish
+      thumb
+      b={{
+        id,
+        paint: String(catalog[id][5]),
+        wheel: "Graphite",
+        satin: false,
+        seat: "Black",
+        extra: false,
+      }}
     />
   );
+}
+const brand = (v: Vehicle) => String(catalog[v.id][0]);
+const normalize = (text: string) =>
+  text.toLowerCase().replace(/[^a-z0-9]/g, "");
+function matches(v: Vehicle, q: string) {
+  const full = normalize(
+    v.name +
+      v.spec +
+      v.kind +
+      " " +
+      (brand(v) === "Royal Enfield" ? "RE bullet" : "") +
+      " " +
+      (v.kind === "Bikes" ? "motorcycle" : ""),
+  );
+  return q
+    .trim()
+    .split(/\s+/)
+    .every((part) => full.includes(normalize(part)));
 }
 function Logo() {
   return (
@@ -142,20 +172,7 @@ function Logo() {
   );
 }
 function GarageImage({ build }: { build: Saved }) {
-  const [src, set] = useState("");
-  useEffect(() => {
-    try {
-      set(localStorage.getItem("preview-" + build.key) || "");
-    } catch {}
-  }, [build.key]);
-  return src ? (
-    <img className="preview" src={src} alt={build.paint + " " + build.name} />
-  ) : (
-    <>
-      <Photo id={build.id} />
-      <small>Base model</small>
-    </>
-  );
+  return <Finish b={build} thumb />;
 }
 function Lines({ b }: { b: Saved }) {
   return (
@@ -246,17 +263,14 @@ function Scanner({ found }: { found: (s: string) => void }) {
 export default function Home() {
   const [returnTo, back] = useState("");
 
-  function capture() {
-    try {
-      return (
-        document
-          .querySelector<HTMLCanvasElement>(".canvas canvas")
-          ?.toDataURL("image/webp", 0.8) || ""
-      );
-    } catch {
-      return "";
-    }
-  }
+  const [intro, Intro] = useState(true),
+    [make, Make] = useState("All brands"),
+    [three, Three] = useState(false),
+    [suggest, Suggest] = useState(false);
+  const [details, Details] = useState("Paint");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [pending, Pending] = useState("");
+  const [authError, AE] = useState("");
   const [data, D] = useState<State>(),
     [city, C] = useState("Noida"),
     [filter, F] = useState("All"),
@@ -285,7 +299,7 @@ export default function Home() {
   const [compare, Compare] = useState<number[]>([]);
   const user = data?.user,
     staff = user && user[1] !== "customer";
-  const refresh = async () => D(await api("state"));
+  const refresh = async () => D(await api<State>("state"));
   function warn(e: unknown) {
     T(e instanceof Error ? e.message : String(e));
   }
@@ -300,9 +314,13 @@ export default function Home() {
       B(false);
     }
   }
-  function auth(fn: () => void) {
+  function auth(fn: () => void, intent = "") {
     if (user) fn();
-    else M("Sign in");
+    else {
+      Pending(intent);
+      AE("");
+      M(data?.hosted && !data?.registered ? "Sign up" : "Log in");
+    }
   }
   function open(v: Build) {
     if (screen !== "Studio") back(screen);
@@ -319,6 +337,9 @@ export default function Home() {
     I(undefined);
     O(false);
     Tab("Paint");
+    Three(false);
+    Details("Paint");
+    Suggest(false);
     Scene("Studio");
     show("Studio");
     M("");
@@ -327,18 +348,33 @@ export default function Home() {
     run(async () => {
       const key = s.trim().split("pass=").pop()!;
       if (!/^[\w-]{20,30}$/.test(key)) throw Error("Enter a valid build ID");
-      const got = await api("pass/" + key);
+      const got = await api<Saved>("pass/" + key);
       Pass({ ...got, key });
       M("Dealer pass");
     });
   }
   useEffect(() => {
-    refresh().catch(warn);
     const k = new URLSearchParams(location.search).get("pass");
-    if (k) lookup(k);
+    api<State>("state")
+      .then((d) => {
+        D(d);
+        if (k && /^[\w-]{20,30}$/.test(k)) {
+          Intro(false);
+          if (d.hosted && !d.user) {
+            Pending("pass/" + k);
+            M(d.registered ? "Log in" : "Sign up");
+          } else lookup(k);
+        }
+      })
+      .catch(warn);
   }, []);
   useEffect(() => {
-    if (!data || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (
+      intro ||
+      !data ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
     const ctx = gsap.context(() => {
       gsap.from(".heroart", {
         scale: 1.055,
@@ -351,10 +387,10 @@ export default function Home() {
         duration: 0.65,
         stagger: 0.11,
       });
-      gsap.from(".card", { y: 24, opacity: 0, delay: 0.35, stagger: 0.08 });
+      gsap.from(".card", { y: 24, opacity: 0, delay: 0.35, stagger: 0.023 });
     });
     return () => ctx.revert();
-  }, [!!data]);
+  }, [!!data, intro]);
   useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => T(""), 4000);
@@ -364,7 +400,7 @@ export default function Home() {
     if (!build) return;
     let alive = true;
     P(undefined);
-    api("price", build)
+    api<Saved>("price", build)
       .then((v) => {
         if (alive) P(v);
       })
@@ -384,8 +420,10 @@ export default function Home() {
     document.body.style.overflow = screen || modal ? "hidden" : "";
     function escape(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        if (modal) M("");
-        else show("");
+        if (modal) {
+          M("");
+          Pending("");
+        } else show("");
       }
     }
     window.addEventListener("keydown", escape);
@@ -393,13 +431,37 @@ export default function Home() {
   }, [screen, modal]);
   if (!data)
     return (
-      <main className="loading">
-        <Logo />
-        <p>{toast || "Connecting to showroom…"}</p>
-        <button onClick={() => refresh().catch(warn)}>Reconnect</button>
-      </main>
+      <>
+        {intro && <Entry done={() => Intro(false)} />}
+        <main className="loading">
+          <Logo />
+          <p>{toast || "Connecting to showroom…"}</p>
+          <button onClick={() => refresh().catch(warn)}>Reconnect</button>
+        </main>
+      </>
     );
-  const vehicles = data.vehicles.filter((v) => v.city === city);
+  const rank = [
+    4, 12, 9, 16, 5, 10, 17, 0, 1, 6, 11, 13, 7, 8, 14, 15, 18, 19, 20, 21, 22,
+    23, 2, 3,
+  ];
+  const vehicles = data.vehicles
+    .filter((v) => v.city === city)
+    .sort((a, b) => rank.indexOf(a.id) - rank.indexOf(b.id));
+  const brands = [...new Set(vehicles.map(brand))].sort();
+  function clearFilters() {
+    S("");
+    Make("All brands");
+    F("All");
+    Stock(false);
+    Sort("Featured");
+    Suggest(false);
+  }
+  const authOpen = (m: string) => {
+    AE("");
+    Pending("");
+    M(m);
+  };
+
   const shown = vehicles
     .filter(
       (v) =>
@@ -407,7 +469,8 @@ export default function Home() {
           filter === v.kind ||
           (filter === "Saved" && data.favorites.includes(v.id))) &&
         (!stock || v.qty) &&
-        [v.name, v.spec].join(" ").toLowerCase().includes(search.toLowerCase()),
+        (make === "All brands" || brand(v) === make) &&
+        matches(v, search),
     )
     .sort((a, b) =>
       sort === "Featured"
@@ -421,14 +484,16 @@ export default function Home() {
     data.orders.find((o) => o.ticket === selected) || data.orders[0];
   const updated = (a: Partial<Build>) => {
     U({ ...build!, ...a });
+    if (tab === "Seat" || tab === "Extras") Three(false);
+    Details(tab);
     O(false);
     I(undefined);
   };
   function home(f = "All") {
     show("");
     M("");
+    clearFilters();
     F(f);
-    S("");
     if (f !== "All") document.getElementById("fleet")?.scrollIntoView();
   }
   function garage() {
@@ -436,38 +501,77 @@ export default function Home() {
       M("");
       show("Garage");
       run(refresh);
-    });
+    }, "garage");
   }
-  function login(email: string, password: string, register = false) {
+  function login(
+    email: string,
+    password: string,
+    register = false,
+    name?: string,
+    role?: string,
+  ) {
     run(async () => {
-      await api("login", { email, password, register });
-      const d = await api("state");
-      D(d);
-      M("");
-      if (d.user[1] !== "customer") show("Portal");
-      T("Signed in");
+      try {
+        if (role) await api("demo/" + role, {});
+        else await api("login", { email, password, register, name });
+        let d = await api<State>("state");
+        if (!d.user) throw Error("Please log in again.");
+        D(d);
+        AE("");
+        let nextDialog = "";
+        if (d.user[1] !== "customer") show("Portal");
+        else if (pending === "garage") show("Garage");
+        else if (pending === "saved") F("Saved");
+        else if (pending.startsWith("pass/")) {
+          const key = pending.slice(5);
+          const got = await api<Saved>(pending);
+          Pass({ ...got, key });
+          nextDialog = "Dealer pass";
+        } else if (pending === "save" && build && price) {
+          const key = await api<string>("save", build);
+          Pass({ ...price, key });
+          nextDialog = "Dealer pass";
+          d = await api<State>("state");
+        } else if (pending === "Quote" || pending === "Test drive") {
+          K(pending);
+          nextDialog = "Request";
+        } else if (pending.startsWith("favorite/")) {
+          await api(pending, {});
+          d = await api<State>("state");
+        }
+        D(d);
+        M(nextDialog);
+        Pending("");
+        T(register ? "Account created" : "Logged in");
+      } catch (e) {
+        AE((e as Error).message);
+      }
     });
   }
   function save() {
-    auth(() =>
-      run(async () => {
-        const img = original ? "" : capture();
-        const key = await api("save", build);
-        try {
-          if (img) localStorage.setItem("preview-" + key, img);
-        } catch {}
-        await refresh();
-        Pass({ ...price!, key });
-        M("Dealer pass");
-      }),
+    auth(
+      () =>
+        run(async () => {
+          const key = await api<string>("save", build);
+          await refresh();
+          Pass({ ...price!, key });
+          M("Dealer pass");
+        }),
+      "save",
     );
   }
   function booking(k: string) {
     auth(() => {
       K(k);
       M("Request");
-    });
+    }, k);
   }
+  const display =
+    vehicle && build
+      ? original
+        ? initial(vehicle)
+        : idea || build
+      : undefined;
   const nav = (
     <>
       <button
@@ -496,30 +600,36 @@ export default function Home() {
   );
   return (
     <>
-      <header>
-        <button aria-label="Motorverse home" onClick={() => home()}>
+      {intro && <Entry done={() => Intro(false)} />}
+      <header className="topbar">
+        <button
+          aria-label="Motorverse home"
+          onClick={() => {
+            home();
+            window.scrollTo(0, 0);
+          }}
+        >
           <Logo />
         </button>
         <nav>{nav}</nav>
         <div className="row">
-          <label className="location">
-            <MapPin size={16} />
-            <select
-              aria-label="City"
-              value={city}
-              onChange={(e) => C(e.target.value)}
-            >
-              {data.cities.map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="pill login"
-            onClick={() => M(user ? "Account" : "Sign in")}
-          >
-            {user ? "Account" : "Sign in"}
-          </button>
+          {user ? (
+            <button className="pill acct" onClick={() => authOpen("Account")}>
+              Account
+            </button>
+          ) : (
+            <>
+              <button className="loginLink" onClick={() => authOpen("Log in")}>
+                Log in
+              </button>
+              <button
+                className="primary signup"
+                onClick={() => authOpen("Sign up")}
+              >
+                Sign up
+              </button>
+            </>
+          )}
           <button
             className="mobile"
             aria-label="Menu"
@@ -549,29 +659,103 @@ export default function Home() {
           </div>
         </section>
         <section id="fleet">
-          <div className="spread">
-            <h2>Available in {city}</h2>
-            <div className="row">
-              <Options
-                list={["All", "Cars", "Bikes", "Saved"]}
-                value={filter}
-                select={F}
-              />
-              <button className="filter" onClick={() => Filters(!filters)}>
-                <SlidersHorizontal size={18} /> Filters
-              </button>
+          <div className="spread fleetTop">
+            <h2>Explore vehicles</h2>
+            <label className="location">
+              <MapPin size={16} />
+              <select
+                aria-label="City"
+                value={city}
+                onChange={(e) => C(e.target.value)}
+              >
+                {data.cities.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="finder">
+            <div
+              className="searchZone"
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) Suggest(false);
+              }}
+            >
+              <label>
+                <Search size={19} />
+                <input
+                  ref={searchRef}
+                  type="search"
+                  placeholder="Search brand, model or fuel"
+                  aria-label="Search vehicles"
+                  value={search}
+                  onFocus={() => Suggest(true)}
+                  onChange={(e) => {
+                    S(e.target.value);
+                    Suggest(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "Escape") {
+                      e.stopPropagation();
+                      Suggest(false);
+                      searchRef.current?.blur();
+                    }
+                  }}
+                />
+              </label>
+              {suggest && search.trim() && shown.length > 0 && (
+                <div className="suggestions">
+                  {shown.slice(0, 4).map((v) => (
+                    <button
+                      key={v.id}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        S(v.name);
+                        Suggest(false);
+                        open(initial(v));
+                      }}
+                    >
+                      <Photo id={v.id} />
+                      <span>
+                        {v.name}
+                        <small>
+                          {v.kind} · {money(v.price)}
+                        </small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
+            <select
+              aria-label="Brand"
+              value={make}
+              onChange={(e) => {
+                Make(e.target.value);
+              }}
+            >
+              {["All brands", ...brands].map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+            <Options
+              list={["All", "Cars", "Bikes", "Saved"]}
+              value={filter}
+              select={(f) => {
+                if (f === "Saved" && !user) auth(() => {}, "saved");
+                else F(f);
+              }}
+            />
+            <button
+              className="filter"
+              onClick={() => Filters(!filters)}
+              aria-expanded={filters}
+            >
+              <SlidersHorizontal size={18} /> Filters
+            </button>
           </div>
           {filters && (
             <div className="row filters">
-              <label>
-                <Search size={18} />
-                <input
-                  placeholder="Model, fuel or specs"
-                  value={search}
-                  onChange={(e) => S(e.target.value)}
-                />
-              </label>
               <Options
                 value={sort}
                 select={Sort}
@@ -587,6 +771,21 @@ export default function Home() {
               </label>
             </div>
           )}
+          <div className="spread matchCount">
+            <small aria-live="polite">
+              {shown.length} {shown.length === 1 ? "vehicle" : "vehicles"} ·
+              Sample stock and prices
+            </small>
+            {(search ||
+              make !== "All brands" ||
+              stock ||
+              filter !== "All" ||
+              sort !== "Featured") && (
+              <button className="link" onClick={clearFilters}>
+                Clear all
+              </button>
+            )}
+          </div>
           <div className="grid">
             {shown.map((v) => (
               <article className="card" key={v.id}>
@@ -603,11 +802,13 @@ export default function Home() {
                   className="heart"
                   aria-label={"Favourite " + v.name}
                   onClick={() =>
-                    auth(() =>
-                      run(async () => {
-                        await api("favorite/" + v.id, {});
-                        await refresh();
-                      }),
+                    auth(
+                      () =>
+                        run(async () => {
+                          await api("favorite/" + v.id, {});
+                          await refresh();
+                        }),
+                      "favorite/" + v.id,
                     )
                   }
                 >
@@ -648,8 +849,14 @@ export default function Home() {
         </section>
         <footer className="spread">
           <Logo />
-          <small>Concept vehicles · Sample inventory and INR estimates</small>
-          <button onClick={() => M(user ? "Account" : "Sign in")}>
+          <small>
+            Illustrative renders · Sample inventory and INR estimates
+          </small>
+          <button
+            onClick={() =>
+              authOpen(user ? "Account" : data.demo ? "Demo roles" : "Log in")
+            }
+          >
             Dealer & admin access <ArrowUpRight size={16} />
           </button>
         </footer>
@@ -678,23 +885,59 @@ export default function Home() {
                     className="pill"
                     onClick={() => {
                       Tab("Designer");
+                      Three(false);
+                      Details("Paint");
                       O(false);
                     }}
                   >
                     <Sparkles size={17} /> AI Designer
                   </button>
                 </div>
-                <Viewer
-                  build={original ? initial(vehicle) : idea || build}
-                  scene={scene}
-                />
-                <div className="stagefoot">
-                  <small>3D concept · Drag to rotate · Pinch to zoom</small>
-                  <Options
-                    list={["Studio", "City", "Daylight"]}
-                    value={scene}
-                    select={Scene}
+                {three ? (
+                  <Viewer
+                    build={{ ...display!, id: styleOf(vehicle.id) }}
+                    scene={scene}
                   />
+                ) : (
+                  <>
+                    <div className="imageStage">
+                      <Finish b={display!} focus={details} />
+                    </div>
+                    <FinishLabel b={display!} focus={details} />
+                  </>
+                )}
+                <div className="stagefoot">
+                  {three ? (
+                    <>
+                      <small>Illustrative 3D body style · Drag to rotate</small>
+                      <Options
+                        list={["Studio", "City", "Daylight"]}
+                        value={scene}
+                        select={Scene}
+                      />
+                    </>
+                  ) : (
+                    <small>
+                      {details === "Seat" ||
+                      (details === "Extras" && display!.extra)
+                        ? "Illustrative component close-up"
+                        : "Illustrative model preview"}
+                    </small>
+                  )}
+                  {!three && details !== "Paint" && (
+                    <button className="pill" onClick={() => Details("Paint")}>
+                      Exterior
+                    </button>
+                  )}
+                  <button
+                    className="pill"
+                    onClick={() => {
+                      Three(!three);
+                      Details("Paint");
+                    }}
+                  >
+                    {three ? "Model preview" : "3D & drive"}
+                  </button>
                   <button onClick={() => O(!original)}>
                     {original ? "Show custom" : "View original"}
                   </button>
@@ -710,6 +953,8 @@ export default function Home() {
                   value={tab}
                   select={(s) => {
                     Tab(s);
+                    Details(s);
+                    Three(false);
                     I(undefined);
                     O(false);
                   }}
@@ -751,13 +996,13 @@ export default function Home() {
                   />
                 )}
                 {tab === "Extras" && (
-                  <label>
+                  <label className="extraPick">
                     <input
                       type="checkbox"
                       checked={build.extra}
                       onChange={() => updated({ extra: !build.extra })}
                     />
-                    {extras[build.id]}
+                    {extraFor(build.id)}
                   </label>
                 )}
                 {tab === "Designer" && (
@@ -780,7 +1025,23 @@ export default function Home() {
                       disabled={busy || !prompt}
                       onClick={() =>
                         run(async () => {
-                          I(await api("design", { ...build, prompt }));
+                          if (!user && !data.hosted) {
+                            authOpen("Log in");
+                            return;
+                          }
+                          const proposal = await api<Saved>("design", {
+                            ...build,
+                            prompt,
+                          });
+                          I(proposal);
+                          Three(false);
+                          Details(
+                            proposal.extra !== build.extra
+                              ? "Extras"
+                              : proposal.seat !== build.seat
+                                ? "Seat"
+                                : "Paint",
+                          );
                           O(false);
                         })
                       }
@@ -811,6 +1072,7 @@ export default function Home() {
                               satin: idea.satin,
                             });
                             Tab("Paint");
+                            Details("Paint");
                           }}
                         >
                           Apply changes
@@ -948,7 +1210,7 @@ export default function Home() {
                         }
                         onClick={() => Select(o.ticket)}
                       >
-                        <Photo id={o.id} />
+                        <Finish b={o} thumb />
                         <span>
                           {o.name} · {o.kind}
                           <small>
@@ -1098,14 +1360,28 @@ export default function Home() {
             {modal === "Menu" && (
               <div className="stack">
                 {nav}
-                <button onClick={() => M(user ? "Account" : "Sign in")}>
-                  {user ? "Account" : "Sign in"}
+                <button
+                  onClick={() =>
+                    authOpen(
+                      user ? "Account" : data.demo ? "Demo roles" : "Log in",
+                    )
+                  }
+                >
+                  {user ? "Account" : data.demo ? "Demo roles" : "Log in"}
                 </button>
               </div>
             )}
             {modal === "Account" && (
               <>
                 <p>{user?.join(" · ")}</p>
+                {data.demo && (
+                  <button
+                    className="pill"
+                    onClick={() => authOpen("Demo roles")}
+                  >
+                    Switch demo role
+                  </button>
+                )}
                 {staff && (
                   <button
                     className="pill"
@@ -1130,64 +1406,62 @@ export default function Home() {
                     })
                   }
                 >
-                  Sign out
+                  {data.hosted ? "Log out of Motorverse" : "Sign out"}
                 </button>
+                {data.hosted && (
+                  <a target="_top" href={data.signOut}>
+                    Sign out of ChatGPT
+                  </a>
+                )}
               </>
             )}
-            {["Sign in", "Register"].includes(modal) && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const f = new FormData(e.currentTarget);
-                  login(
-                    String(f.get("email")),
-                    String(f.get("password")),
-                    modal === "Register",
-                  );
-                }}
-              >
-                <input name="email" placeholder="Email" type="email" required />
-                <input
-                  name="password"
-                  placeholder="Password · 8+ characters"
-                  type="password"
-                  minLength={8}
-                  required
+            {["Log in", "Sign up"].includes(modal) && (
+              <>
+                <AccountForm
+                  key={modal}
+                  register={modal === "Sign up"}
+                  hosted={data.hosted}
+                  connected={data.connected}
+                  registered={data.registered}
+                  signIn={data.signIn}
+                  busy={busy}
+                  submit={login}
+                  toggle={() => {
+                    AE("");
+                    M(modal === "Log in" ? "Sign up" : "Log in");
+                  }}
                 />
-                <button disabled={busy} className="primary wide">
-                  {modal}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    M(modal === "Register" ? "Sign in" : "Register")
-                  }
-                >
-                  {modal === "Register"
-                    ? "Already registered? Sign in"
-                    : "Create account"}
-                </button>
-                {data.demo && (
-                  <>
-                    <p>Local demo access</p>
-                    <div className="row">
-                      {["customer", "dealer", "admin"].map((r) => (
-                        <button
-                          className="pill"
-                          type="button"
-                          key={r}
-                          onClick={() =>
-                            login(r + "@motorverse.test", "motorverse-demo")
-                          }
-                        >
-                          {r}
-                        </button>
-                      ))}
-                    </div>
-                  </>
+                {authError && <p role="alert">{authError}</p>}
+                {data.demo && (!data.hosted || data.connected) && (
+                  <button className="demoLink" onClick={() => M("Demo roles")}>
+                    Explore demo roles
+                  </button>
                 )}
-              </form>
+              </>
             )}
+            {modal === "Demo roles" &&
+              data.demo &&
+              (data.hosted && !data.connected ? (
+                <a target="_top" href={data.signIn} className="primary">
+                  Sign in with ChatGPT
+                </a>
+              ) : (
+                <>
+                  <p>Explore the sample showroom in a different role.</p>
+                  <div className="stack">
+                    {["customer", "dealer", "admin"].map((r) => (
+                      <button
+                        className="pill"
+                        key={r}
+                        onClick={() => login("", "", false, "", r)}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                  {authError && <p role="alert">{authError}</p>}
+                </>
+              ))}
             {modal === "Compare vehicles" &&
               vehicles
                 .filter((v) => compare.includes(v.id))
@@ -1211,7 +1485,11 @@ export default function Home() {
                   e.preventDefault();
                   const day = new FormData(e.currentTarget).get("day") || "";
                   run(async () => {
-                    const key = await api("request", { ...build, kind, day });
+                    const key = await api<string>("request", {
+                      ...build,
+                      kind,
+                      day,
+                    });
                     await refresh();
                     M("");
                     show("Garage");
@@ -1240,14 +1518,17 @@ export default function Home() {
                 <p>
                   {pass.name} · {pass.city}
                 </p>
+                <Finish b={pass} thumb />
                 <Lines b={pass} />
                 <div className="ticket">
                   {qr && <img alt="Build QR" width="166" src={qr} />}
                   <small>{pass.key}</small>
                 </div>
                 <small>
-                  Anyone with this link can view this configuration. Prices are
-                  saved estimates.
+                  {data.hosted
+                    ? "This pass opens in your private showroom."
+                    : "Anyone with this link can view this configuration."}{" "}
+                  Prices are saved estimates.
                 </small>
                 <button className="primary wide" onClick={() => open(pass)}>
                   Open build & check price

@@ -3,6 +3,7 @@
 import hashlib, hmac, json, os, re, secrets, sqlite3, time
 from contextlib import contextmanager
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Request, Response, HTTPException, Depends
 from pydantic import BaseModel, Field
@@ -11,12 +12,17 @@ import httpx
 app = FastAPI(title="Motorverse")
 URL = os.getenv("DATABASE_URL")
 DEMO = os.getenv("DEMO_MODE") == "1" and not URL
+
+catalog = json.loads(
+    (Path(__file__).resolve().parents[1] / "app" / "catalog.json").read_text(
+        encoding="utf-8"
+    )
+)
 models = [
-    ("Vanta VX-01", "Cars", 4890000, "Electric · AWD · 620 km", "Titanium Silver"),
-    ("Apex R9", "Bikes", 320000, "Petrol · 399 cc · 45 hp", "Solar Orange"),
-    ("Terra X", "Cars", 1850000, "Diesel · 4x4 · 7 seats", "Olive"),
-    ("Ember 650", "Bikes", 465000, "Petrol · 648 cc · 48 hp", "Crimson"),
+    (f"{brand} {name}", kind, price, spec, paint)
+    for brand, name, kind, price, spec, paint, _ in catalog
 ]
+demo_secret = secrets.token_urlsafe(32)
 colors = [
     "Titanium Silver",
     "Solar Orange",
@@ -77,13 +83,11 @@ with database() as q:
                 "INSERT INTO stock VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
                 city,
                 i,
-                (i + j + 2) % 6,
+                (i + j + 2) % 6 if i < 4 else (i + j) % 5 + 1,
                 m[2],
             )
     for role in ("dealer", "admin", "customer"):
-        pw = os.getenv(role.upper() + "_PASSWORD") or (
-            "motorverse-demo" if DEMO else None
-        )
+        pw = demo_secret if DEMO else os.getenv(role.upper() + "_PASSWORD")
         if pw and len(pw) >= 10:
             salt = secrets.token_hex(16)
             q(
@@ -130,7 +134,7 @@ class Login(BaseModel):
 
 
 @app.post("/api/login")
-def login(body: Login, response: Response):
+def login(body: Login, response: Response, request: Request):
     email = body.email.lower().strip()
     require(
         re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email), "Enter a valid email", 400
@@ -168,6 +172,11 @@ def login(body: Login, response: Response):
             "Incorrect email or password",
             401,
         )
+        q(
+            "DELETE FROM sessions WHERE token=? OR expires<=?",
+            request.cookies.get("mv", ""),
+            int(time.time()),
+        )
         token = secrets.token_urlsafe(32)
         q("INSERT INTO sessions VALUES(?,?,?)", token, email, int(time.time()) + 86400)
         response.set_cookie(
@@ -179,6 +188,14 @@ def login(body: Login, response: Response):
             secure=os.getenv("HTTPS_ONLY") == "1",
         )
     return True
+
+
+@app.post("/api/demo/{role}")
+def demo(role: str, response: Response, request: Request):
+    require(DEMO and role in ("customer", "dealer", "admin"))
+    return login(
+        Login(email=role + "@motorverse.test", password=demo_secret), response, request
+    )
 
 
 @app.post("/api/logout")
@@ -249,7 +266,7 @@ def state(user=Depends(current)):
 
 
 class Build(BaseModel):
-    id: int = Field(ge=0, le=3)
+    id: int = Field(ge=0, lt=len(models))
     city: str
     paint: str
     wheel: str = "Graphite"
@@ -277,12 +294,13 @@ def priced(b, q):
     if b.satin:
         items["Satin finish"] = 10000 if car else 3000
     if b.extra:
-        items[["Wing", "Top box", "Roof rack", "Top box"][b.id]] = [
+        style = catalog[b.id][-1]
+        items[["Wing", "Top box", "Roof rack", "Top box"][style]] = [
             25000,
             6000,
             15000,
             6000,
-        ][b.id]
+        ][style]
     return dict(
         **b.model_dump(),
         price=price,
@@ -329,7 +347,7 @@ def remove(key: str, user=Depends(member)):
 
 @app.post("/api/favorite/{i}")
 def favorite(i: int, user=Depends(member)):
-    require(i in range(4))
+    require(i in range(len(models)))
     with database() as q:
         if not q(
             "DELETE FROM favorites WHERE email=? AND model=?", user[0], i

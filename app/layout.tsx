@@ -3,6 +3,7 @@ import "@fontsource/inter/latin-600.css";
 import "@fontsource/barlow-condensed/latin-800-italic.css";
 import "./style.css";
 export const metadata = {
+  icons: { icon: "/favicon.svg" },
   title: "Motorverse • Virtual showroom",
   description:
     "Explore cars and bikes, create a custom build and take it to your dealer.",

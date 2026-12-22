@@ -1,4 +1,4 @@
-import os, tempfile, unittest
+import os, tempfile, unittest, secrets
 from datetime import date, timedelta
 from unittest.mock import patch
 from fastapi.testclient import TestClient
@@ -30,10 +30,7 @@ class Flow(unittest.TestCase):
     def client(self, role):
         c = TestClient(self.app, headers={"X-Motorverse": "1"})
         self.assertEqual(
-            c.post(
-                "/api/login",
-                json=dict(email=role + "@motorverse.test", password="motorverse-demo"),
-            ).status_code,
+            c.post("/api/demo/" + role).status_code,
             200,
         )
         return c
@@ -82,7 +79,7 @@ class Flow(unittest.TestCase):
                 "/api/login",
                 json=dict(
                     email="abc@example.com",
-                    password="testing123",
+                    password=secrets.token_urlsafe(16),
                     register=True,
                     role="admin",
                 ),
@@ -96,3 +93,40 @@ class Flow(unittest.TestCase):
         self.assertIn("users", self.client("admin").get("/api/state").json())
         c.post("/api/logout")
         self.assertIsNone(c.get("/api/state").json()["user"])
+
+    def test_whole_catalog(self):
+        c = self.client("customer")
+        cars = c.get("/api/state").json()["vehicles"]
+        self.assertEqual(len(cars), 72)
+        for v in cars:
+            b = dict(
+                id=v["id"],
+                city=v["city"],
+                paint=v["paint"],
+                wheel="Chrome",
+                seat="Tan",
+                extra=True,
+                satin=True,
+            )
+            price = c.post("/api/price", json=b).json()
+            self.assertEqual(price["total"], v["price"] + sum(price["items"].values()))
+            self.assertEqual(len(price["items"]), 5)
+            self.assertEqual(c.post("/api/favorite/" + str(v["id"])).status_code, 200)
+        self.assertEqual(c.post("/api/price", json=dict(b, id=24)).status_code, 422)
+
+    def test_register_and_return(self):
+        c = TestClient(self.app, headers={"X-Motorverse": "1"})
+        fields = dict(
+            email="returning@example.test", password=secrets.token_urlsafe(16)
+        )
+        self.assertEqual(
+            c.post("/api/login", json=dict(fields, register=True)).status_code, 200
+        )
+        c.post("/api/logout")
+        self.assertEqual(
+            c.post(
+                "/api/login", json=dict(fields, password=secrets.token_urlsafe(12))
+            ).status_code,
+            401,
+        )
+        self.assertEqual(c.post("/api/login", json=fields).status_code, 200)

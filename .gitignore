@@ -6,3 +6,14 @@ __pycache__/
 .venv/
 *.tsbuildinfo
 test-output/
+*.sqlite*
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+.dev.vars*
+secrets*
+credentials*
+.npmrc
+*.local

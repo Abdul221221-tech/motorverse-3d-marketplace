@@ -368,7 +368,7 @@ export default function Viewer({
       cam = new T.PerspectiveCamera(34, 1, 0.01, 100),
       controls = new OrbitControls(cam, renderer.domElement);
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
-    el.append(renderer.domElement);
+    el.appendChild(renderer.domElement);
     const env = new RoomEnvironment(),
       pm = new T.PMREMGenerator(renderer),
       map = pm.fromScene(env);
