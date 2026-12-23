@@ -188,15 +188,6 @@ nav button:first-child {
   height: 3px;
   background: var(--a);
 }
-h1 {
-  font-size: clamp(90px, 8.55vw, 185px);
-  line-height: 0.86;
-  letter-spacing: -0.035em;
-  margin: 0.17em 0 0.31em;
-  transform: scaleX(1.22);
-  transform-origin: left;
-  width: 75%;
-}
 h1 span,
 .link {
   color: var(--a);
@@ -834,9 +825,7 @@ aside .choices .on {
     scroll-behavior: auto !important;
   }
 }
-h1 {
-  white-space: nowrap;
-}
+
 @media (max-width: 650px) {
   .intro h1 {
     font-size: 15vw;

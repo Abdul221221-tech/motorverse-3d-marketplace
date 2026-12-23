@@ -1,0 +1,7 @@
+[
+["Noida","Uttar Pradesh","201",28.57,77.32,"North"],["Lucknow","Uttar Pradesh","226",26.85,80.95,"North"],["Delhi","Delhi","110",28.61,77.21,"North"],["Chandigarh","Chandigarh","160",30.73,76.78,"North"],["Jaipur","Rajasthan","302",26.91,75.79,"North"],["Gurugram","Haryana","122",28.46,77.03,"North"],["Dehradun","Uttarakhand","248",30.32,78.03,"North"],
+["Mumbai","Maharashtra","400",19.08,72.88,"West"],["Pune","Maharashtra","411",18.52,73.86,"West"],["Ahmedabad","Gujarat","380",23.02,72.57,"West"],["Surat","Gujarat","395",21.17,72.83,"West"],["Panaji","Goa","403",15.49,73.83,"West"],
+["Bengaluru","Karnataka","560",12.97,77.59,"South"],["Hyderabad","Telangana","500",17.39,78.49,"South"],["Chennai","Tamil Nadu","600",13.08,80.27,"South"],["Kochi","Kerala","682",9.97,76.27,"South"],["Visakhapatnam","Andhra Pradesh","530",17.69,83.22,"South"],
+["Kolkata","West Bengal","700",22.57,88.36,"East"],["Patna","Bihar","800",25.61,85.14,"East"],["Bhubaneswar","Odisha","751",20.3,85.82,"East"],["Ranchi","Jharkhand","834",23.34,85.31,"East"],
+["Bhopal","Madhya Pradesh","462",23.26,77.41,"Central"],["Indore","Madhya Pradesh","452",22.72,75.86,"Central"],["Raipur","Chhattisgarh","492",21.25,81.63,"Central"],
+["Guwahati","Assam","781",26.14,91.74,"Northeast"],["Shillong","Meghalaya","793",25.58,91.89,"Northeast"],["Imphal","Manipur","795",24.82,93.94,"Northeast"]]

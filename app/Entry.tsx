@@ -1,34 +1,4 @@
-import { useState, useEffect } from "react";
-export function Entry({ done }: { done: () => void }) {
-  useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      done();
-      return;
-    }
-    const t = setTimeout(done, 2200);
-    function key(e: KeyboardEvent) {
-      if (e.key === "Escape" || e.key === "Tab") done();
-    }
-    window.addEventListener("keydown", key);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener("keydown", key);
-    };
-  }, []);
-  return (
-    <div className="ignition" onClick={done}>
-      <div className="motorIntro">
-        <div className="introLights" />
-        <svg viewBox="0 0 64 32" width="100" aria-hidden="true">
-          <path d="M0 2L32 15 64 2 44 28 48 16 32 30 16 16 20 28Z" />
-        </svg>
-        <strong>MOTORVERSE</strong>
-        <div className="lightBar" />
-      </div>
-      <button onClick={done}>Skip intro</button>
-    </div>
-  );
-}
+import { useState } from "react";
 type AuthProps = {
   register: boolean;
   hosted?: boolean;

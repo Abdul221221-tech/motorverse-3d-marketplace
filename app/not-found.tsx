@@ -1,0 +1,1 @@
+export default function Missing(){return <main className="loading"><span className="kicker">Motorverse · 404</span><h2>That page has moved.</h2><a className="primary" href="/">Back to Motorverse</a></main>}

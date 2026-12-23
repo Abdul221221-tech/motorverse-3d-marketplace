@@ -1,8 +1,9 @@
 """Motorverse single-dealer service. SQLite for local use, PostgreSQL for hosting."""
 
-import hashlib, hmac, json, os, re, secrets, sqlite3, time
+import hashlib, hmac, json, os, re, secrets, sqlite3, time, smtplib, ssl
+from email.message import EmailMessage
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Request, Response, HTTPException, Depends
@@ -35,7 +36,45 @@ colors = [
 ]
 rims = ["Graphite", "Bronze", "Chrome"]
 trim = ["Black", "Tan", "Red"]
-cities = ["Noida", "Lucknow", "Delhi"]
+cities = [
+    loc[0]
+    for loc in json.loads(
+        (Path(__file__).resolve().parents[1] / "app" / "network.json").read_text(
+            encoding="utf-8"
+        )
+    )
+]
+MAIL = not DEMO and all(
+    os.getenv(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM")
+)
+PUBLIC_EMAIL = os.getenv("SHOWROOM_EMAIL", "") if not DEMO else ""
+PUBLIC_PHONE = os.getenv("SHOWROOM_PHONE", "") if not DEMO else ""
+SITE_ORIGIN = os.getenv("SITE_ORIGIN", "").rstrip("/")
+ACCOUNT_MAIL = MAIL and SITE_ORIGIN.startswith("https://")
+
+
+def send_mail(to, title, body, reply=None):
+    if not MAIL or not to:
+        return False
+    try:
+        msg = EmailMessage()
+        msg["From"] = os.environ["MAIL_FROM"]
+        msg["To"] = to
+        msg["Subject"] = title
+        if reply:
+            msg["Reply-To"] = reply
+        msg.set_content(body)
+        with smtplib.SMTP_SSL(
+            os.environ["SMTP_HOST"],
+            int(os.getenv("SMTP_PORT", "465")),
+            context=ssl.create_default_context(),
+            timeout=8,
+        ) as mail:
+            mail.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
+            mail.send_message(msg)
+        return True
+    except (OSError, ValueError, smtplib.SMTPException):
+        return False
 
 
 @contextmanager
@@ -74,6 +113,10 @@ with database() as q:
         "stock(city text, model integer, qty integer, price integer, primary key(city,model))",
         "builds(id text primary key, owner text, data text, stamp bigint)",
         "orders(id text primary key, owner text, data text, status text, note text, amount integer, stamp bigint)",
+        "inbox(id text primary key, owner text, data text, status text, stamp bigint)",
+        "feedback(id text primary key, owner text, data text, status text, stamp bigint)",
+        "confirmations(token text primary key, email text, purpose text, expires bigint)",
+        "verified(email text primary key)",
         "favorites(email text, model integer, primary key(email,model))",
     ]:
         q("CREATE TABLE IF NOT EXISTS " + table)
@@ -231,12 +274,39 @@ def state(user=Depends(current)):
             demo=DEMO,
             user=user,
             ai=bool(os.getenv("OPENAI_API_KEY")),
+            businessEmail=PUBLIC_EMAIL,
+            businessPhone=PUBLIC_PHONE,
+            mail=bool(ACCOUNT_MAIL),
+            verified=False,
+            messages=[],
+            feedback=[],
             favorites=[],
             builds=[],
             orders=[],
         )
+        is_staff = bool(user and user[1] != "customer")
+        visitor = user[0] if user else ""
+        data["feedback"] = [
+            dict(json.loads(body), key=k, status=st, mine=(visitor == owner))
+            for k, body, st, owner in q(
+                "SELECT id,data,status,owner FROM feedback WHERE status='Published' OR owner=? OR ?=1 ORDER BY stamp DESC LIMIT 120",
+                visitor,
+                int(is_staff),
+            )
+        ]
         if user:
             email, role = user
+            data["verified"] = bool(
+                q("SELECT email FROM verified WHERE email=?", email).fetchone()
+            )
+            data["messages"] = [
+                dict(json.loads(body), key=k, status=st)
+                for k, body, st in q(
+                    "SELECT id,data,status FROM inbox WHERE owner=? OR ?=1 ORDER BY stamp DESC LIMIT 150",
+                    email,
+                    int(is_staff),
+                )
+            ]
             data["favorites"] = [
                 r[0] for r in q("SELECT model FROM favorites WHERE email=?", email)
             ]
@@ -356,6 +426,7 @@ def favorite(i: int, user=Depends(member)):
 
 
 class Booking(Build):
+    slot: Literal["10 AM", "12 PM", "2 PM", "4 PM", "6 PM", ""] = ""
     kind: Literal["Quote", "Test drive"]
     day: str = ""
 
@@ -367,13 +438,20 @@ def book(b: Booking, user=Depends(member)):
             d = date.fromisoformat(b.day)
         except ValueError:
             raise HTTPException(400, "Choose a date")
+        today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
         require(
-            date.today() < d <= date.today() + timedelta(days=90),
+            d.weekday() != 6,
+            "Showrooms close on Sundays. Choose Monday to Saturday.",
+            400,
+        )
+        require(
+            today < d <= today + timedelta(days=90),
             "Choose a day in the next 90 days",
             400,
         )
     with database() as q:
         info = priced(b, q)
+        info["slot"] = b.slot
         require(info["qty"] > 0, "Vehicle out of stock", 409)
         key = "MV-" + secrets.token_hex(4).upper()
         q(
@@ -509,3 +587,165 @@ def design(body: Prompt, user=Depends(member)):
     with database() as q:
         out = priced(b, q)
         return dict(**out, mode=mode, budget=budget)
+
+
+class Enquiry(BaseModel):
+    name: str = Field(min_length=2, max_length=70)
+    email: str = Field(min_length=5, max_length=150)
+    city: str
+    topic: str = Field(min_length=2, max_length=60)
+    text: str = Field(min_length=5, max_length=1500)
+
+
+@app.post("/api/contact")
+def contact(note: Enquiry, user=Depends(current)):
+    require(
+        note.city in cities
+        and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", note.email)
+        and len(note.name.strip()) >= 2
+        and len(note.text.strip()) >= 5,
+        "Check your contact details.",
+        400,
+    )
+    key = "EN-" + secrets.token_hex(5).upper()
+    with database() as q:
+        q(
+            "INSERT INTO inbox VALUES(?,?,?,?,?)",
+            key,
+            user[0] if user else "",
+            json.dumps(note.model_dump()),
+            "Open",
+            time.time_ns(),
+        )
+    sent = send_mail(
+        PUBLIC_EMAIL,
+        "Motorverse enquiry " + key,
+        f"{note.name}\n{note.city}\n{note.topic}\n\n{note.text}",
+        note.email,
+    )
+    return dict(key=key, sent=sent)
+
+
+class Feedback(BaseModel):
+    name: str = Field(min_length=2, max_length=45)
+    model: int = Field(ge=0, lt=len(models))
+    city: str
+    rating: int = Field(ge=1, le=5)
+    text: str = Field(min_length=12, max_length=600)
+
+
+@app.post("/api/feedback")
+def feedback(note: Feedback, user=Depends(member)):
+    require(
+        note.city in cities
+        and len(note.name.strip()) >= 2
+        and len(note.text.strip()) >= 12,
+        "Check the review.",
+        400,
+    )
+    key = secrets.token_hex(12)
+    with database() as q:
+        q(
+            "INSERT INTO feedback VALUES(?,?,?,?,?)",
+            key,
+            user[0],
+            json.dumps(note.model_dump()),
+            "Pending",
+            time.time_ns(),
+        )
+    return key
+
+
+class Decision(BaseModel):
+    status: str
+
+
+@app.post("/api/moderate/{key}")
+def moderate(key: str, body: Decision, user=Depends(member)):
+    require(user[1] in ("dealer", "admin"))
+    require(
+        body.status in ["Published", "Hidden", "Closed", "Open"],
+        "Invalid decision.",
+        400,
+    )
+    with database() as q:
+        if body.status in ["Published", "Hidden"]:
+            changed = q("UPDATE feedback SET status=? WHERE id=?", body.status, key)
+        else:
+            changed = q("UPDATE inbox SET status=? WHERE id=?", body.status, key)
+        require(changed.rowcount, "Unknown reference.", 404)
+    return True
+
+
+class AccountLink(BaseModel):
+    email: str = Field(default="", max_length=150)
+    purpose: Literal["verify", "recovery"]
+    token: str = Field(default="", max_length=100)
+    password: str = Field(default="", max_length=128)
+
+
+@app.post("/api/account-link")
+def account_link(body: AccountLink, user=Depends(current)):
+    require(ACCOUNT_MAIL, "Account mail is not configured.", 503)
+    now = int(time.time())
+    if body.token:
+        checksum = hashlib.sha256(body.token.encode()).hexdigest()
+        with database() as q:
+            row = q(
+                "DELETE FROM confirmations WHERE token=? AND purpose=? AND expires>? RETURNING email",
+                checksum,
+                body.purpose,
+                now,
+            ).fetchone()
+            require(row, "Expired or invalid link.", 400)
+            email = row[0]
+            if body.purpose == "verify":
+                q("INSERT INTO verified VALUES(?) ON CONFLICT DO NOTHING", email)
+            else:
+                require(len(body.password) >= 8, "Use at least 8 characters.", 400)
+                salt = secrets.token_hex(16)
+                q(
+                    "UPDATE users SET pass=?,salt=? WHERE email=?",
+                    digest(body.password, salt),
+                    salt,
+                    email,
+                )
+                q("DELETE FROM sessions WHERE email=?", email)
+            q(
+                "DELETE FROM confirmations WHERE email=? AND purpose=?",
+                email,
+                body.purpose,
+            )
+        return True
+    if body.purpose == "verify":
+        require(user, "Please log in.", 401)
+        email = user[0]
+    else:
+        email = body.email.lower().strip()
+    with database() as q:
+        if not q(
+            "SELECT email FROM users WHERE email=? AND role='customer'", email
+        ).fetchone() or email.endswith("@motorverse.test"):
+            return True
+        if q(
+            "SELECT token FROM confirmations WHERE email=? AND purpose=? AND expires>?",
+            email,
+            body.purpose,
+            now + 840,
+        ).fetchone():
+            return True
+        token = secrets.token_urlsafe(32)
+        q("DELETE FROM confirmations WHERE expires<=?", now)
+        q(
+            "INSERT INTO confirmations VALUES(?,?,?,?)",
+            hashlib.sha256(token.encode()).hexdigest(),
+            email,
+            body.purpose,
+            now + 900,
+        )
+    send_mail(
+        email,
+        "Motorverse account link",
+        f"Open this link within 15 minutes to continue.\n{SITE_ORIGIN}/{body.purpose}#token={token}\nIf you did not request it, ignore this email.",
+    )
+    return True
